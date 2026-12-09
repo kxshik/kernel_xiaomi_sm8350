@@ -22,8 +22,27 @@ import argparse
 import filecmp
 import os
 import re
+import shutil
 import subprocess
 import sys
+
+# Bionic ships its own sanitized asm/ and asm-generic/ uapi headers, which it
+# relies on (e.g. it renames struct sigaction). The raw kernel ones would be
+# found first through qti_kernel_headers and break bionic's own headers, so
+# don't export them.
+EXCLUDED_OUT_DIRS = ('asm', 'asm-generic')
+
+# Raw byteorder/swab headers, which bionic reaches through its own
+# asm/byteorder.h; keep bionic's sanitized copies for those too.
+EXCLUDED_OUT_FILES = (
+    'linux/byteorder/big_endian.h',
+    'linux/byteorder/little_endian.h',
+    'linux/swab.h',
+)
+
+
+def is_excluded_out(h):
+  return h.split('/', 1)[0] in EXCLUDED_OUT_DIRS or h in EXCLUDED_OUT_FILES
 
 
 def gen_version_h(verbose, gen_dir, version_makefile):
@@ -552,6 +571,14 @@ def gen_blueprints(
 
   techpack_out = [x.split('include/uapi/')[1] for x in techpack_include_uapi]
 
+  # Every generated-y, generic-y and mandatory-y header lives in asm/.
+  generated_list = []
+  generic_list = []
+  mandatory_list = []
+  generic_out = [h for h in generic_out if not is_excluded_out(h)]
+  arch_out = [h for h in arch_out if not is_excluded_out(h)]
+  techpack_out = [h for h in techpack_out if not is_excluded_out(h)]
+
   if error_count != 0:
     return error_count
 
@@ -790,6 +817,12 @@ def gen_headers(
 
   error_count = 0
 
+  # The excluded dirs aren't genrule outputs, so they aren't created for us.
+  # The asm headers are still generated (removed again below) so that any
+  # failure in generating them is still caught.
+  for d in EXCLUDED_OUT_DIRS + tuple(os.path.dirname(h) for h in EXCLUDED_OUT_FILES):
+    os.makedirs(os.path.join(gen_dir, d), exist_ok=True)
+
   if not gen_version_h(verbose, gen_dir, version_makefile):
     error_count += 1
 
@@ -819,6 +852,12 @@ def gen_headers(
         verbose, gen_dir, headers_install, unifdef,
         techpack_uapi_include_prefix, h):
       error_count += 1
+
+  for d in EXCLUDED_OUT_DIRS:
+    shutil.rmtree(os.path.join(gen_dir, d), ignore_errors=True)
+  for h in EXCLUDED_OUT_FILES:
+    if os.path.exists(os.path.join(gen_dir, h)):
+      os.remove(os.path.join(gen_dir, h))
 
   return error_count
 
